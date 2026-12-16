@@ -105,6 +105,7 @@ jobs:
               ("PallabKumarS_keybox.xml", "https://raw.githubusercontent.com/PallabKumarS/android-mods/main/modules/playintegrity-trickystore-aio/keybox.xml"),
               ("DerpFest-AOSP_keybox.xml", "https://raw.githubusercontent.com/DerpFest-AOSP/DerpSite/refs/heads/master/public/keybox.xml"),
               ("EvolutionX_keybox.xml", "https://git.evolution-x.org/EvoX/keybox/raw/branch/main/keybox.xml"),
+              ("EvolutionX_gitea_keybox.xml", "https://gitea.com/Evolution-X/keybox/raw/branch/main/keybox.xml"),
               ("Sul6666_key.xml", "https://raw.githubusercontent.com/Sul6666/msup/main/key.xml"),
               ("zuri1503_keybox.xml", "https://raw.githubusercontent.com/zuri1503/Toolbox-Database/main/keybox.xml"),
               ("lucnguyen06_keybox.xml", "https://raw.githubusercontent.com/lucnguyen06/keybox/main/keybox/keybox.xml"),
