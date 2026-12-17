@@ -49,8 +49,7 @@ Cbv6ijYCOU5K/5GYMveksLgMrrQWqIi7MzAmsn2EN6YCMCNU6/lLBH/zU/4oqtwd
 dOTc93DUz/ImzfSIejXWHLE/DCL0Y9ikNDeXXECLoAkN3g==
 -----END CERTIFICATE-----
 </Certificate>
-ZXZva2Vycg
-                <Certificate format="pem">
+        <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICZjCCAeugAwIBAgIRAJJCUBkZA+O6ZTIO/WoghfswCgYIKoZIzj0EAwMwUjEc
 MBoGA1UEAwwTS2V5IEF0dGVzdGF0aW9uIENBMTEQMA4GA1UECwwHQW5kcm9pZDET
