@@ -1,4 +1,4 @@
-<?xml version="1.0" ?>
+<?xml version='1.0' encoding='utf-8'?>
 <AndroidAttestation>
   <NumberOfKeyboxes>1</NumberOfKeyboxes>
   <Keybox DeviceID="t.me/keyboxstrong @evokerr">
@@ -9,7 +9,7 @@ MHcCAQEEIPFXcr0sLMLH/8fAwONN93vV1E7+gjSFxiYefrDmSrw+oAoGCCqGSM49
 AwEHoUQDQgAEMZBKXd+cSeL230lkVJgVcQ6bVEbAiIy6DfbfUn2FLLewVwe6anMD
 DTlZwF08pnmr7rakaS0fSeWYGKarQRhbXw==
 -----END EC PRIVATE KEY-----
-      </PrivateKey>
+</PrivateKey>
       <CertificateChain>
         <NumberOfCertificates>5</NumberOfCertificates>
         <Certificate format="pem">
@@ -28,7 +28,7 @@ v4VOBgIEATUnwb+FTwYCBAE1J8EwCwYDVR0PBAQDAgIEMAoGCCqGSM49BAMCA0gA
 MEUCIQC+/1Ox0AwnpXOCpR6abmFZTd9kFEX3TRPVtD9BeACTmAIgL9VzPGS6lgfD
 kdQCj7SmclOx4/2FJ34krt7Swem8RH4=
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICrTCCAlSgAwIBAgIRALvk25Yx34hn5K296NAcx3swCgYIKoZIzj0EAwIwKTET
@@ -47,7 +47,7 @@ c2Uta2V5cwZlUEhPTkUHGgE1J8EIZm9yYW5nZTAKBggqhkjOPQQDAgNHADBEAiAN
 f5iqncQBCUjCuwnXhw05aclDsoOyMijjHGOWb1O9nQIgVTFnCJeunKGsFY17zmeh
 GsqjOIZpybCYG0/Y/LHkng4=
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
 ZXZva2Vycg
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
@@ -68,7 +68,7 @@ NjJiZTIvY3JsLmNybDAKBggqhkjOPQQDAwNpADBmAjEA8YuP4VQT6iFtGFhRVmVT
 fPQoiff4befKqOwq6mk3CiEW3zmhkkeRB5eXlZUqu/g5AjEA1XYm+hy9g5loFLTm
 BnisYYXcWmHVH2DqikBL+PXKJM6IrzdVFWvDx65i3VrE3GFK
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICZTCCAeugAwIBAgIRALGEywXsUP3JhfDsUyl8+CMwCgYIKoZIzj0EAwMwUjEc
@@ -85,7 +85,7 @@ Mrss+0ZDm9zWgakOZWbgNEHqQDAKBggqhkjOPQQDAwNoADBlAjBfOXmY1+SCcT/o
 WL17AuVS7uoxMXssLksjChHT+VhTMpWu9J42x3G20hHVGTj+3ZICMQDBYZjd7+vf
 uyLVCZkTX7wlvjcRJjvrEWyxvkZE5vlq8c3lwH9JyNBP3OeTd3o8IJs=
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICIjCCAaigAwIBAgIRAISp0Cl7DrWK5/8OgN52BgUwCgYIKoZIzj0EAwMwUjEc
@@ -101,7 +101,7 @@ MAoGCCqGSM49BAMDA2gAMGUCMETfjPO/HwqReR2CS7p0ZWoD/LHs6hDi422opifH
 EUaYLxwGlT9SLdjkVpz0UUOR5wIxAIoGyxGKRHVTpqpGRFiJtQEOOTp/+s1GcxeY
 uR2zh/80lQyu9vAFCj6E4AXc+osmRg==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
       </CertificateChain>
     </Key>
   </Keybox>

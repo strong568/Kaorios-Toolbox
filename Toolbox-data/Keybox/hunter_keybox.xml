@@ -1,4 +1,4 @@
-<?xml version="1.0" ?>
+<?xml version='1.0' encoding='utf-8'?>
 <AndroidAttestation>
   <NumberOfKeyboxes>1</NumberOfKeyboxes>
   <Keybox DeviceID="9b7c9a4fee3498ea378e191481d13ba0">
@@ -9,7 +9,7 @@ MHcCAQEEIJZ0YTem/b6ZYBVvx4eD4tvSQoSIlw7CULhJvIcQAAKuoAoGCCqGSM49
 AwEHoUQDQgAEh+nwMLINBwdfZJZs0iKH0zYbAgRAu0wNOFfzN0OCLPF2fQWgS6nQ
 YHpWrxWSnYBIgQ7EGfrHtMlnvFqCa8dRJw==
 -----END EC PRIVATE KEY-----
-      </PrivateKey>
+</PrivateKey>
       <CertificateChain>
         <NumberOfCertificates>4</NumberOfCertificates>
         <Certificate format="pem">
@@ -26,7 +26,7 @@ AR4EK6UBGEADZ09uZVBsdXMFoQFsTk9UX0FQUFJPVkVEBxoBNSjtCGZvcmFuZ2Uw
 CgYIKoZIzj0EAwIDRwAwRAIgITN0yIdbkJOUkGrMJemWulZZ4y19jINRZnmxvp0p
 x4UCIDNv0DdP6C7I4zWqlqQaksBboYqtFIhl+jT7cAog+yyZ
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIIC8TCCAnagAwIBAgIUAMmy3csku/JX8Pfg5yZYUM2vfIkwCgYIKoZIzj0EAwMw
@@ -46,7 +46,7 @@ NTc5YTVmL2NybC5jcmwwCgYIKoZIzj0EAwMDaQAwZgIxAIKljEdTlELASRhuKEv/
 nbeADru5MP7dMqJY+FRNXJVK/nfcQRJIb5vA9/aRhRBlaAIxAK5OelYo2bOzGpUq
 YPS13ql8NGmbGct6anpCtmqtCSYpHpPvAM0pCan61hFfpziMcw==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICZTCCAeugAwIBAgIRALGEywXsUP3JhfDsUyl8+CMwCgYIKoZIzj0EAwMwUjEc
@@ -63,7 +63,7 @@ Mrss+0ZDm9zWgakOZWbgNEHqQDAKBggqhkjOPQQDAwNoADBlAjBfOXmY1+SCcT/o
 WL17AuVS7uoxMXssLksjChHT+VhTMpWu9J42x3G20hHVGTj+3ZICMQDBYZjd7+vf
 uyLVCZkTX7wlvjcRJjvrEWyxvkZE5vlq8c3lwH9JyNBP3OeTd3o8IJs=
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICIjCCAaigAwIBAgIRAISp0Cl7DrWK5/8OgN52BgUwCgYIKoZIzj0EAwMwUjEc
@@ -79,7 +79,7 @@ MAoGCCqGSM49BAMDA2gAMGUCMETfjPO/HwqReR2CS7p0ZWoD/LHs6hDi422opifH
 EUaYLxwGlT9SLdjkVpz0UUOR5wIxAIoGyxGKRHVTpqpGRFiJtQEOOTp/+s1GcxeY
 uR2zh/80lQyu9vAFCj6E4AXc+osmRg==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
       </CertificateChain>
     </Key>
   </Keybox>

@@ -1,4 +1,4 @@
-<?xml version="1.0" ?>
+<?xml version='1.0' encoding='utf-8'?>
 <AndroidAttestation>
   <NumberOfKeyboxes>1</NumberOfKeyboxes>
   <Keybox DeviceID="RKP_RYU261214">
@@ -9,7 +9,7 @@ MHcCAQEEIIuvgxxGcucP+0c9oUa4/mzd8vOcdMIXixV4Mk+oOQvkoAoGCCqGSM49
 AwEHoUQDQgAEepEgD64WA3E9hlgtcxncf71qvxwZDnJ+pE1IbZfkeJd+SSCL0B5/
 GmmeBf0ThsCwrtiRdZmcsT21kLHj8v4nhQ==
 -----END EC PRIVATE KEY-----
-      </PrivateKey>
+</PrivateKey>
       <CertificateChain>
         <NumberOfCertificates>4</NumberOfCertificates>
         <Certificate format="pem">
@@ -28,7 +28,7 @@ SE9ORQcaATUo7Qhmb3JhbmdlMAoGCCqGSM49BAMCA0cAMEQCICSk/uFU0deFgcuH
 3p74jO93WQiUMUF72ha6SQfw99+SAiBhbyIGrpIHTcLKXB6MSN5iySMI8f3XwA0Y
 CQUL8isvaw==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIIC8TCCAnagAwIBAgIUAL0CH9wXdV8phVDO3QY46EjHF70wCgYIKoZIzj0EAwMw
@@ -48,7 +48,7 @@ NWU3NjM0L2NybC5jcmwwCgYIKoZIzj0EAwMDaQAwZgIxAN9uehXAUKmrRaDtxocO
 qQggMoc4UfphxxqtDWfLD6i98cidN0kwqG7sldwj+F6lvQIxAIeN31Bp/AnaBi5T
 6Rs6JpfchHESxDUY8lCFTs+bW1trefwSp95xh/FXMniDzSt7Gw==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICZDCCAeugAwIBAgIRAPLC/gLfzdARgeSj5rNpoowwCgYIKoZIzj0EAwMwUjEc
@@ -65,7 +65,7 @@ c3RhdGlvbi9rZXlfY2ExLmNybDAKBggqhkjOPQQDAwNnADBkAjArwb7NmSVBlasM
 dMRjY0FFEum0b+SUZTMmvBT5AGYzk8xGCi2Mj2NZdchxZfxHUJgCMDseaiAzoixN
 ISk40rfoR4vMvs7n9r4fgEgmb+9KQbpDgdq0+90mzcAL4vKr4hWSxA==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
         <Certificate format="pem">
 -----BEGIN CERTIFICATE-----
 MIICIjCCAaigAwIBAgIRAISp0Cl7DrWK5/8OgN52BgUwCgYIKoZIzj0EAwMwUjEc
@@ -81,7 +81,7 @@ MAoGCCqGSM49BAMDA2gAMGUCMETfjPO/HwqReR2CS7p0ZWoD/LHs6hDi422opifH
 EUaYLxwGlT9SLdjkVpz0UUOR5wIxAIoGyxGKRHVTpqpGRFiJtQEOOTp/+s1GcxeY
 uR2zh/80lQyu9vAFCj6E4AXc+osmRg==
 -----END CERTIFICATE-----
-      </Certificate>
+</Certificate>
       </CertificateChain>
     </Key>
   </Keybox>
