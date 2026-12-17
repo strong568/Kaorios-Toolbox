@@ -1,4 +1,4 @@
-name: Check & Sync All strong Keybox Sources
+name: Check & Sync All strong Keybox Sources & Pif-props
 
 on:
   schedule:
@@ -48,18 +48,9 @@ jobs:
           from cryptography.x509.oid import ExtensionOID, NameOID
 
           # ================== CẤU HÌNH ==================
-          # False để giữ lại các keybox RKP sống chỉ có 1 nhánh ECDSA (như #360)
           REQUIRE_BOTH_EC_RSA = False
-
-          # Chặn keybox bị bọc thừa cert lá đã attestation (OID .2.1.17 / CN=Android Keystore Key)
-          # nhưng vẫn giữ nguyên Batch CA chuẩn (CA=True, keyCertSign) như #360
           REJECT_ATTESTED_LEAF = True
-
-          # False để không loại nhầm keybox sống khi link PrivateCA CDP tạm lỗi mạng;
-          # nếu tải được CRL và thấy serial thì vẫn loại ngay lập tức.
           STRICT_CDP_CHECK = False
-
-          # File blacklist thủ công bổ sung trong repo (serial hex hoặc hash TAKR/64)
           LOCAL_REVOKED_CATALOG = os.path.join("Toolbox-data", "revoked_catalog.txt")
 
           OID_KEY_ATTESTATION = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
@@ -403,7 +394,7 @@ jobs:
                   if priv_pub_der != leaf_pub_der:
                       return False, f"PrivateKey ({algo}) không khớp với Cert (0)", None, None
 
-                  # 4. Kiểm tra Cert (0) phải là Batch Key dùng để ký (không phải leaf đã attestation)
+                  # 4. Kiểm tra Cert (0) là Batch CA dùng để ký
                   if REJECT_ATTESTED_LEAF:
                       if has_extension(certs[0], OID_KEY_ATTESTATION):
                           return (
@@ -676,6 +667,53 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SPECTER_CATALOG_URLS: ${{ vars.SPECTER_CATALOG_URLS }}
 
+      - name: Sync Pif-props.json from zuri1503/Toolbox-Database
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import requests
+
+          SOURCE_URL = "https://raw.githubusercontent.com/zuri1503/Toolbox-Database/main/pif-props.json"
+          TARGET_PATH = os.path.join("Toolbox-data", "Pif-props.json")
+
+          print(f"[*] Đang tải Pif-props từ {SOURCE_URL} ...")
+          try:
+              resp = requests.get(
+                  SOURCE_URL,
+                  headers={
+                      "User-Agent": "Kaorios-Toolbox-Sync/1.0",
+                      "Cache-Control": "no-cache",
+                      "Pragma": "no-cache",
+                  },
+                  timeout=15,
+              )
+              resp.raise_for_status()
+              remote_data = resp.json()
+
+              if not isinstance(remote_data, (dict, list)) or len(remote_data) == 0:
+                  raise ValueError("Dữ liệu JSON rỗng hoặc không đúng định dạng.")
+
+              local_data = None
+              if os.path.exists(TARGET_PATH):
+                  try:
+                      with open(TARGET_PATH, "r", encoding="utf-8") as f:
+                          local_data = json.load(f)
+                  except Exception:
+                      local_data = None
+
+              if local_data == remote_data:
+                  print(f"[=] {TARGET_PATH} đã là bản mới nhất, không cần cập nhật.")
+              else:
+                  os.makedirs(os.path.dirname(TARGET_PATH), exist_ok=True)
+                  with open(TARGET_PATH, "w", encoding="utf-8") as f:
+                      json.dump(remote_data, f, indent=2, ensure_ascii=False)
+                      f.write("\n")
+                  print(f"[✓] Đã đồng bộ thành công: {TARGET_PATH}")
+          except Exception as err:
+              print(f"[!] Không thể đồng bộ {TARGET_PATH} (giữ nguyên bản hiện tại): {err}")
+          EOF
+
       - name: Commit and push changes
         run: |
           git config --local user.name "github-actions[bot]"
@@ -688,6 +726,6 @@ jobs:
             exit 0
           fi
 
-          git commit -m "Auto sync: Giữ RKP Batch CA hợp lệ, chặn leaf đã attestation và kiểm tra CRL đa tầng"
+          git commit -m "Auto sync: Cập nhật keybox hợp lệ và Pif-props.json"
           git pull --rebase -X theirs origin main
           git push origin main
