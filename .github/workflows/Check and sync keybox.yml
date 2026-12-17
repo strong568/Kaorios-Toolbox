@@ -22,78 +22,35 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.x'
+          python-version: '3.12'
 
       - name: Install dependencies
         run: |
-          pip install cryptography requests
+          pip install --upgrade "cryptography>=42.0.0" requests
 
       - name: Download & verify keyboxes against Google Revocation List
         run: |
           python3 - << 'EOF'
+          import base64
+          import glob
           import os
           import re
-          import sys
           import shutil
-          import glob
-          import base64
-          import requests
+          import sys
           import xml.etree.ElementTree as ET
-          from xml.dom import minidom
           from datetime import datetime, timezone
+
+          import requests
           from cryptography import x509
-          from cryptography.hazmat.backends import default_backend
+          from cryptography.hazmat.primitives import hashes, serialization
+          from cryptography.hazmat.primitives.asymmetric import ec, rsa
 
-          # Hàm chuẩn hóa XML Keybox (xóa rác, chuẩn hóa mọi loại header PEM)
-          def format_keybox_xml(xml_string):
-              start_idx = xml_string.find('<AndroidAttestation>')
-              if start_idx != -1:
-                  xml_string = xml_string[start_idx:]
+          # Cấu hình: Đặt True nếu bắt buộc keybox phải có đủ cả 2 khóa ECDSA và RSA
+          REQUIRE_BOTH_EC_RSA = False
 
-              try:
-                  root = ET.fromstring(xml_string)
+          CRL_URL = "https://android.googleapis.com/attestation/status"
+          REQUEST_TIMEOUT = 15
 
-                  for elem in root.iter():
-                      if elem.text and '-----BEGIN' in elem.text:
-                          match = re.search(
-                              r'(-----BEGIN [A-Z0-9 ]+-----)(.*?)(-----END [A-Z0-9 ]+-----)',
-                              elem.text,
-                              flags=re.DOTALL,
-                          )
-                          if match:
-                              header = match.group(1).strip()
-                              raw_data = "".join(match.group(2).split())
-                              footer = match.group(3).strip()
-                              formatted_data = "\n".join(
-                                  [raw_data[i:i+64] for i in range(0, len(raw_data), 64)]
-                              )
-                              elem.text = f"\n{header}\n{formatted_data}\n{footer}\n      "
-
-                  rough_string = ET.tostring(root, 'utf-8')
-                  reparsed = minidom.parseString(rough_string)
-                  pretty_xml = '\n'.join(
-                      [line for line in reparsed.toprettyxml(indent="  ").split('\n') if line.strip()]
-                  )
-                  return pretty_xml
-              except Exception as e:
-                  print(f"      [Cảnh báo] Không thể chuẩn hóa định dạng XML: {e}")
-                  return xml_string
-
-          # Hàm tự động kiểm tra và giải mã Base64 nếu cần
-          def decode_if_base64(content):
-              content_stripped = content.strip()
-              if content_stripped.startswith('<'):
-                  return content
-              try:
-                  decoded_bytes = base64.b64decode(content_stripped)
-                  decoded_str = decoded_bytes.decode('utf-8')
-                  if '<AndroidAttestation>' in decoded_str:
-                      return decoded_str
-              except Exception:
-                  pass
-              return content
-
-          # 1. Danh sách các URL đơn lẻ bên ngoài
           SINGLE_SOURCES = [
               ("Yurii0307_keybox.xml", "https://raw.githubusercontent.com/Yurii0307/yurikey/main/key"),
               ("evoker_keybox.xml", "https://evoker.qzz.io/key"),
@@ -117,185 +74,351 @@ jobs:
               ("UN1CA-SM7150_keybox.xml", "https://raw.githubusercontent.com/Arnav3078/UN1CA-SM7150/refs/heads/un1ca-5.2.0/target/m51/patches/tweaks/system/etc/security/keybox.xml"),
           ]
 
-          # 2. Tải danh sách Google CRL và chuẩn hóa serial key
-          CRL_URL = "https://android.googleapis.com/attestation/status"
-          print("[*] Đang tải Google Attestation CRL...")
-          try:
-              r = requests.get(CRL_URL, timeout=15)
-              r.raise_for_status()
-              raw_entries = r.json().get("entries", {})
+          PEM_PATTERN = re.compile(
+              r"-----BEGIN ([A-Z0-9 ]+)-----(.*?)-----END \1-----",
+              flags=re.DOTALL,
+          )
+
+
+          def normalize_serial(serial_int: int) -> str:
+              """Chuẩn hóa số serial chứng chỉ sang hex chữ thường, bỏ số 0 ở đầu."""
+              return format(serial_int, "x").lower().lstrip("0") or "0"
+
+
+          def normalize_pem(raw_text: str) -> str | None:
+              """Chuẩn hóa khối PEM (xóa khoảng trắng thừa, ngắt dòng chuẩn 64 ký tự)."""
+              if not raw_text:
+                  return None
+              match = PEM_PATTERN.search(raw_text)
+              if not match:
+                  return None
+              label = match.group(1).strip()
+              body = "".join(match.group(2).split())
+              wrapped = "\n".join(body[i : i + 64] for i in range(0, len(body), 64))
+              return f"-----BEGIN {label}-----\n{wrapped}\n-----END {label}-----"
+
+
+          def decode_and_extract_xml(raw_content: str) -> str | None:
+              """Tự động giải mã Base64 (tối đa 3 lớp) và cắt đúng khối <AndroidAttestation>."""
+              text = raw_content.lstrip("\ufeff").strip()
+              for _ in range(3):
+                  if "<AndroidAttestation" in text:
+                      break
+                  compact = "".join(text.split())
+                  padded = compact + "=" * (-len(compact) % 4)
+                  decoded = None
+                  for decoder in (base64.b64decode, base64.urlsafe_b64decode):
+                      try:
+                          candidate = decoder(padded).decode("utf-8")
+                          if candidate.strip():
+                              decoded = candidate.strip()
+                              break
+                      except Exception:
+                          continue
+                  if not decoded or decoded == text:
+                      break
+                  text = decoded
+
+              start = text.find("<AndroidAttestation")
+              end = text.rfind("</AndroidAttestation>")
+              if start == -1 or end == -1 or end <= start:
+                  return None
+              return text[start : end + len("</AndroidAttestation>")]
+
+
+          def fetch_google_crl(session: requests.Session) -> dict[str, dict]:
+              """Tải danh sách thu hồi (CRL) trực tiếp từ Google và kiểm tra tính toàn vẹn."""
+              print("[*] Đang tải Google Attestation CRL...")
+              headers = {
+                  "Cache-Control": "no-cache",
+                  "Pragma": "no-cache",
+              }
+              resp = session.get(CRL_URL, headers=headers, timeout=REQUEST_TIMEOUT)
+              resp.raise_for_status()
+              data = resp.json()
+              raw_entries = data.get("entries")
+
+              if not isinstance(raw_entries, dict) or len(raw_entries) < 100:
+                  raise RuntimeError("Phản hồi Google CRL bất thường hoặc quá ít bản ghi.")
+
               revoked_entries = {
                   k.strip().lower().lstrip("0") or "0": v
                   for k, v in raw_entries.items()
               }
-              print(f"[+] Tải CRL thành công ({len(revoked_entries)} serial bị revoked/suspended).")
-          except Exception as e:
-              print(f"[!] Không thể tải Google CRL: {e}")
-              sys.exit(1)
+              print(f"[+] Tải CRL thành công ({len(revoked_entries)} serial bị thu hồi/tạm khóa).")
+              return revoked_entries
 
-          def process_xml_content(raw_content):
-              """Giải mã, chuẩn hóa và kiểm tra toàn bộ chuỗi chứng chỉ + trạng thái CRL"""
-              decoded = decode_if_base64(raw_content)
-              formatted_xml = format_keybox_xml(decoded)
 
-              # 1. Kiểm tra sự tồn tại của Private Key (EC, RSA hoặc PKCS#8)
-              if not re.search(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", formatted_xml):
-                  return False, "Thiếu Private Key hợp lệ", formatted_xml
+          def verify_keybox(raw_content: str, revoked_entries: dict[str, dict]):
+              """
+              Xác thực toàn diện keybox:
+              1. Cấu trúc XML hợp lệ (<AndroidAttestation> -> <Key>)
+              2. Private Key parse được, đúng loại thuật toán và khớp Public Key của Leaf Cert
+              3. Toàn bộ chứng chỉ trong chuỗi không nằm trong Google CRL và còn hạn sử dụng
+              4. Chặn chứng chỉ giả / AOSP Software Attestation
+              5. Xác thực chữ ký mật mã của toàn bộ chuỗi (Leaf -> Intermediate -> Root)
+              """
+              xml_str = decode_and_extract_xml(raw_content)
+              if not xml_str:
+                  return False, "Không tìm thấy cấu trúc XML <AndroidAttestation>", None, None
 
-              # 2. Trích xuất TOÀN BỘ chứng chỉ có trong XML (Leaf -> Intermediate -> Root)
-              cert_pems = re.findall(
-                  r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----",
-                  formatted_xml,
-                  flags=re.DOTALL,
-              )
-              if not cert_pems:
-                  return False, "Không tìm thấy thẻ Certificate nào", formatted_xml
+              try:
+                  root = ET.fromstring(xml_str)
+              except ET.ParseError as err:
+                  return False, f"XML lỗi cú pháp: {err}", None, None
+
+              key_elems = root.findall(".//Key")
+              if not key_elems:
+                  return False, "Không tìm thấy thẻ <Key> nào", None, None
 
               now = datetime.now(timezone.utc)
-              leaf_serial = "unknown"
+              found_algos = set()
+              leaf_serials = []
+              leaf_fingerprints = []
 
-              for idx, pem in enumerate(cert_pems):
+              for key_elem in key_elems:
+                  algo = (key_elem.attrib.get("algorithm") or "unknown").strip().lower()
+
+                  # 1. Kiểm tra và chuẩn hóa Private Key
+                  priv_elem = key_elem.find("PrivateKey")
+                  if priv_elem is None or not priv_elem.text:
+                      return False, f"Thiếu <PrivateKey> cho thuật toán {algo}", None, None
+
+                  priv_pem = normalize_pem(priv_elem.text)
+                  if not priv_pem:
+                      return False, f"Định dạng PEM của PrivateKey ({algo}) không hợp lệ", None, None
+
                   try:
-                      parsed_cert = x509.load_pem_x509_certificate(
-                          pem.encode("utf-8"), default_backend()
+                      priv_key = serialization.load_pem_private_key(
+                          priv_pem.encode("utf-8"), password=None
                       )
                   except Exception as err:
-                      return False, f"Lỗi parse chứng chỉ #{idx + 1}: {err}", formatted_xml
+                      return False, f"Không thể nạp PrivateKey ({algo}): {err}", None, None
 
-                  serial_hex = format(parsed_cert.serial_number, "x").lower()
-                  if idx == 0:
-                      leaf_serial = serial_hex
+                  if algo == "ecdsa" and not isinstance(priv_key, ec.EllipticCurvePrivateKey):
+                      return False, "PrivateKey không phải khóa ECDSA như khai báo", None, None
+                  if algo == "rsa" and not isinstance(priv_key, rsa.RSAPrivateKey):
+                      return False, "PrivateKey không phải khóa RSA như khai báo", None, None
 
-                  # 3. Đối chiếu từng chứng chỉ trong chuỗi với Google CRL
-                  if serial_hex in revoked_entries:
-                      entry = revoked_entries[serial_hex]
-                      status = entry.get("status", "REVOKED")
-                      reason = entry.get("reason", "UNSPECIFIED")
-                      return (
-                          False,
-                          f"Bị chặn ở cert #{idx + 1} (Serial: {serial_hex} | {status}: {reason})",
-                          formatted_xml,
-                      )
+                  priv_elem.text = f"\n{priv_pem}\n"
 
-                  # 4. Kiểm tra thời hạn hiệu lực của chứng chỉ
-                  if now < parsed_cert.not_valid_before_utc:
-                      return (
-                          False,
-                          f"Cert #{idx + 1} chưa có hiệu lực (từ {parsed_cert.not_valid_before_utc.date()})",
-                          formatted_xml,
-                      )
-                  if now > parsed_cert.not_valid_after_utc:
-                      return (
-                          False,
-                          f"Cert #{idx + 1} đã hết hạn (vào {parsed_cert.not_valid_after_utc.date()})",
-                          formatted_xml,
-                      )
+                  # 2. Kiểm tra và chuẩn hóa CertificateChain
+                  chain_elem = key_elem.find("CertificateChain")
+                  if chain_elem is None:
+                      return False, f"Thiếu <CertificateChain> cho {algo}", None, None
 
-              return (
-                  True,
-                  f"Valid ({len(cert_pems)} certs, Leaf Serial: {leaf_serial})",
-                  formatted_xml,
-              )
+                  cert_elems = chain_elem.findall("Certificate")
+                  if not cert_elems:
+                      return False, f"Không có thẻ <Certificate> nào trong chuỗi {algo}", None, None
 
-          valid_keyboxes = {}
+                  certs = []
+                  for idx, cert_elem in enumerate(cert_elems):
+                      cert_pem = normalize_pem(cert_elem.text or "")
+                      if not cert_pem:
+                          return False, f"PEM chứng chỉ #{idx + 1} ({algo}) không hợp lệ", None, None
+                      try:
+                          cert = x509.load_pem_x509_certificate(cert_pem.encode("utf-8"))
+                      except Exception as err:
+                          return False, f"Lỗi parse chứng chỉ #{idx + 1} ({algo}): {err}", None, None
 
-          # 3. Quét và kiểm tra các keybox HIỆN CÓ trong chính repo này
-          local_dir = os.path.join("Toolbox-data", "Keybox")
-          print("\n[*] Đang kiểm tra các keybox hiện có sẵn trong repo...")
-          if os.path.exists(local_dir):
-              for fpath in glob.glob(os.path.join(local_dir, "*.xml")):
-                  fname = os.path.basename(fpath)
-                  print(f"--> Kiểm tra file nội bộ: {fname}")
-                  try:
-                      with open(fpath, "r", encoding="utf-8") as f:
-                          content = f.read()
+                      cert_elem.text = f"\n{cert_pem}\n"
+                      certs.append(cert)
 
-                      is_valid, msg, final_xml = process_xml_content(content)
-                      if is_valid:
-                          print(f"    [+] VẪN CÒN STRONG: {msg}")
-                          valid_keyboxes[fname] = final_xml
-                      else:
-                          print(f"    [-] ĐÃ CHẾT / REVOKED -> SẼ BỊ LOẠI BỎ: {msg}")
-                  except Exception as e:
-                      print(f"    [!] Lỗi đọc file {fname}: {e}")
+                  # Đồng bộ lại thẻ <NumberOfCertificates> nếu có
+                  num_elem = chain_elem.find("NumberOfCertificates")
+                  if num_elem is not None:
+                      num_elem.text = str(len(certs))
 
-          # 4. Quét các URL đơn lẻ bên ngoài
-          print("\n[*] Đang kiểm tra danh sách nguồn đơn lẻ...")
-          for fname, url in SINGLE_SOURCES:
-              print(f"--> Kiểm tra nguồn: {fname}")
+                  # 3. Đối chiếu Private Key với Public Key của Leaf Certificate
+                  priv_pub_der = priv_key.public_key().public_bytes(
+                      encoding=serialization.Encoding.DER,
+                      format=serialization.PublicFormat.SubjectPublicKeyInfo,
+                  )
+                  leaf_pub_der = certs[0].public_key().public_bytes(
+                      encoding=serialization.Encoding.DER,
+                      format=serialization.PublicFormat.SubjectPublicKeyInfo,
+                  )
+                  if priv_pub_der != leaf_pub_der:
+                      return False, f"PrivateKey ({algo}) không khớp với Leaf Certificate", None, None
+
+                  # 4. Kiểm tra CRL, thời hạn và phát hiện chứng chỉ phần mềm (AOSP)
+                  for idx, cert in enumerate(certs):
+                      serial_hex = normalize_serial(cert.serial_number)
+
+                      if serial_hex in revoked_entries:
+                          entry = revoked_entries[serial_hex]
+                          status = entry.get("status", "REVOKED")
+                          reason = entry.get("reason", "UNSPECIFIED")
+                          return (
+                              False,
+                              f"BỊ THU HỒI ở {algo} cert #{idx + 1} (Serial: {serial_hex} | {status}: {reason})",
+                              None,
+                              None,
+                          )
+
+                      if now < cert.not_valid_before_utc:
+                          return (
+                              False,
+                              f"{algo} cert #{idx + 1} chưa có hiệu lực (từ {cert.not_valid_before_utc.date()})",
+                              None,
+                              None,
+                          )
+                      if now > cert.not_valid_after_utc:
+                          return (
+                              False,
+                              f"{algo} cert #{idx + 1} đã hết hạn ({cert.not_valid_after_utc.date()})",
+                              None,
+                              None,
+                          )
+
+                      dn_text = f"{cert.subject.rfc4514_string()} {cert.issuer.rfc4514_string()}".lower()
+                      if "software attestation" in dn_text or "fake" in dn_text:
+                          return (
+                              False,
+                              f"Phát hiện chứng chỉ phần mềm / giả mạo ở {algo} cert #{idx + 1}",
+                              None,
+                              None,
+                          )
+
+                  # 5. Xác thực chữ ký mật mã xuyên suốt chuỗi chứng chỉ
+                  for idx in range(len(certs) - 1):
+                      try:
+                          certs[idx].verify_directly_issued_by(certs[idx + 1])
+                      except Exception as err:
+                          return (
+                              False,
+                              f"Chuỗi chứng chỉ ({algo}) gãy chữ ký giữa cert #{idx + 1} và #{idx + 2}: {err}",
+                              None,
+                              None,
+                          )
+
+                  # Nếu cert cuối là Root CA (tự ký), xác thực luôn chữ ký tự ký của Root
+                  if certs[-1].issuer == certs[-1].subject:
+                      try:
+                          certs[-1].verify_directly_issued_by(certs[-1])
+                      except Exception as err:
+                          return False, f"Root cert ({algo}) có chữ ký tự ký không hợp lệ: {err}", None, None
+
+                  found_algos.add(algo)
+                  leaf_serials.append(f"{algo}:{normalize_serial(certs[0].serial_number)}")
+                  leaf_fingerprints.append(certs[0].fingerprint(hashes.SHA256()).hex())
+
+              if REQUIRE_BOTH_EC_RSA and not {"ecdsa", "rsa"}.issubset(found_algos):
+                  return False, f"Thiếu thuật toán bắt buộc (chỉ có: {', '.join(sorted(found_algos))})", None, None
+
+              ET.indent(root, space="  ")
+              formatted_xml = ET.tostring(root, encoding="unicode", xml_declaration=True)
+              dedup_id = "|".join(sorted(leaf_fingerprints))
+
+              return True, f"Valid ({', '.join(leaf_serials)})", formatted_xml, dedup_id
+
+
+          def main():
+              session = requests.Session()
+              session.headers.update({"User-Agent": "Keybox-CRL-Checker/2.0"})
+
               try:
-                  res = requests.get(url, timeout=15)
-                  if res.status_code == 200:
-                      is_valid, msg, final_xml = process_xml_content(res.text)
-                      if is_valid:
-                          print(f"    [+] STRONG: {msg}")
-                          valid_keyboxes[fname] = final_xml
+                  revoked_entries = fetch_google_crl(session)
+              except Exception as err:
+                  print(f"[!] Không thể tải Google CRL: {err}")
+                  sys.exit(1)
+
+              valid_keyboxes: dict[str, str] = {}
+              seen_fingerprints: dict[str, str] = {}
+
+              def register_result(fname: str, raw_text: str):
+                  is_valid, msg, final_xml, dedup_id = verify_keybox(raw_text, revoked_entries)
+                  if not is_valid:
+                      print(f"    [-] LOẠI: {msg}")
+                      return
+                  if dedup_id in seen_fingerprints:
+                      print(f"    [=] TRÙNG LẶP với {seen_fingerprints[dedup_id]} -> bỏ qua ({msg})")
+                      return
+                  seen_fingerprints[dedup_id] = fname
+                  valid_keyboxes[fname] = final_xml
+                  print(f"    [+] STRONG: {msg}")
+
+              # 1. Kiểm tra lại các keybox hiện có trong repo
+              local_dir = os.path.join("Toolbox-data", "Keybox")
+              print("\n[*] Đang kiểm tra các keybox hiện có trong repo...")
+              if os.path.exists(local_dir):
+                  for fpath in sorted(glob.glob(os.path.join(local_dir, "*.xml"))):
+                      fname = os.path.basename(fpath)
+                      print(f"--> File nội bộ: {fname}")
+                      try:
+                          with open(fpath, "r", encoding="utf-8") as f:
+                              register_result(fname, f.read())
+                      except Exception as err:
+                          print(f"    [!] Lỗi đọc file {fname}: {err}")
+
+              # 2. Kiểm tra danh sách URL đơn lẻ
+              print("\n[*] Đang kiểm tra các nguồn đơn lẻ...")
+              for fname, url in SINGLE_SOURCES:
+                  print(f"--> Nguồn: {fname}")
+                  try:
+                      res = session.get(url, timeout=REQUEST_TIMEOUT)
+                      if res.status_code == 200:
+                          register_result(fname, res.text)
                       else:
-                          print(f"    [-] LOẠI: {msg}")
-                  else:
-                      print(f"    [!] Tải thất bại (HTTP {res.status_code})")
-              except Exception as e:
-                  print(f"    [!] Lỗi kết nối: {e}")
+                          print(f"    [!] Tải thất bại (HTTP {res.status_code})")
+                  except Exception as err:
+                      print(f"    [!] Lỗi kết nối: {err}")
 
-          # 5. Quét thư mục IBDump/IBStrong/Keybox
-          print("\n[*] Đang kiểm tra thư mục IBDump/IBStrong/Keybox...")
-          API_URL = "https://api.github.com/repos/IBDump/IBStrong/contents/Keybox"
-          headers = {}
-          gh_token = os.environ.get("GITHUB_TOKEN")
-          if gh_token:
-              headers["Authorization"] = f"token {gh_token}"
+              # 3. Kiểm tra thư mục IBDump/IBStrong/Keybox
+              print("\n[*] Đang kiểm tra thư mục IBDump/IBStrong/Keybox...")
+              api_url = "https://api.github.com/repos/IBDump/IBStrong/contents/Keybox"
+              api_headers = {}
+              gh_token = os.environ.get("GITHUB_TOKEN")
+              if gh_token:
+                  api_headers["Authorization"] = f"token {gh_token}"
 
-          try:
-              res = requests.get(API_URL, headers=headers, timeout=15)
-              if res.status_code == 200:
-                  for item in res.json():
-                      fname = item.get("name", "")
-                      download_url = item.get("download_url")
-                      if not fname.endswith(".xml") or not download_url:
-                          continue
-
-                      dest_name = f"IBStrong_{fname}"
-                      print(f"--> Kiểm tra IBDump: {fname}")
-                      f_res = requests.get(download_url, timeout=15)
-                      if f_res.status_code == 200:
-                          is_valid, msg, final_xml = process_xml_content(f_res.text)
-                          if is_valid:
-                              print(f"    [+] STRONG: {msg}")
-                              valid_keyboxes[dest_name] = final_xml
+              try:
+                  res = session.get(api_url, headers=api_headers, timeout=REQUEST_TIMEOUT)
+                  if res.status_code == 200:
+                      for item in res.json():
+                          fname = item.get("name", "")
+                          download_url = item.get("download_url")
+                          if not fname.endswith(".xml") or not download_url:
+                              continue
+                          dest_name = f"IBStrong_{fname}"
+                          print(f"--> IBDump: {fname}")
+                          f_res = session.get(download_url, timeout=REQUEST_TIMEOUT)
+                          if f_res.status_code == 200:
+                              register_result(dest_name, f_res.text)
                           else:
-                              print(f"    [-] LOẠI: {msg}")
-              else:
-                  print(f"[!] Không thể đọc repo IBDump (HTTP {res.status_code})")
-          except Exception as e:
-              print(f"[!] Lỗi khi quét IBDump: {e}")
+                              print(f"    [!] Tải thất bại (HTTP {f_res.status_code})")
+                  else:
+                      print(f"[!] Không thể đọc repo IBDump (HTTP {res.status_code})")
+              except Exception as err:
+                  print(f"[!] Lỗi khi quét IBDump: {err}")
 
-          # 6. Dọn dẹp thư mục cũ và chỉ ghi lại các keybox còn STRONG
-          target_dir = os.path.join("Toolbox-data", "Keybox")
-          if os.path.exists(target_dir):
-              shutil.rmtree(target_dir)
-          os.makedirs(target_dir, exist_ok=True)
+              # 4. Ghi lại các keybox hợp lệ
+              if os.path.exists(local_dir):
+                  shutil.rmtree(local_dir)
+              os.makedirs(local_dir, exist_ok=True)
 
-          if not valid_keyboxes:
-              print("\n[!] Không còn bất kỳ keybox nào sống sót!")
-              fallback = os.path.join("Toolbox-data", "Keybox.xml")
-              if os.path.exists(fallback):
-                  os.remove(fallback)
-              sys.exit(0)
+              fallback_file = os.path.join("Toolbox-data", "Keybox.xml")
+              if not valid_keyboxes:
+                  print("\n[!] Không còn keybox nào hợp lệ!")
+                  if os.path.exists(fallback_file):
+                      os.remove(fallback_file)
+                  sys.exit(0)
 
-          for fname, content in valid_keyboxes.items():
-              fpath = os.path.join(target_dir, fname)
-              with open(fpath, "w", encoding="utf-8") as f:
-                  f.write(content)
-              print(f"[✓] Đã giữ lại/thêm mới: {fpath}")
+              for fname, content in valid_keyboxes.items():
+                  fpath = os.path.join(local_dir, fname)
+                  with open(fpath, "w", encoding="utf-8") as f:
+                      f.write(content)
+                  print(f"[✓] Đã lưu: {fpath}")
 
-          # Cập nhật file fallback Keybox.xml bằng một file còn sống
-          first_key = next(iter(valid_keyboxes))
-          default_file = os.path.join("Toolbox-data", "Keybox.xml")
-          with open(default_file, "w", encoding="utf-8") as f:
-              f.write(valid_keyboxes[first_key])
-          print(f"[✓] Đã cập nhật file mặc định: {default_file} (từ {first_key})")
+              first_key = next(iter(valid_keyboxes))
+              with open(fallback_file, "w", encoding="utf-8") as f:
+                  f.write(valid_keyboxes[first_key])
+              print(f"[✓] Đã cập nhật file mặc định: {fallback_file} (từ {first_key})")
+              print(f"\n[Summary] Tổng cộng {len(valid_keyboxes)} keybox hợp lệ (đã lọc trùng).")
 
-          print(f"\n[Summary] Tổng cộng {len(valid_keyboxes)} keybox còn STRONG được lưu trữ.")
+
+          if __name__ == "__main__":
+              main()
           EOF
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -312,7 +435,6 @@ jobs:
             exit 0
           fi
 
-          git commit -m "Auto sync: Giải mã Base64, chuẩn hóa XML và lọc keybox sống"
+          git commit -m "Auto sync: Xác thực CRL, chữ ký chuỗi chứng chỉ và lọc keybox sống"
           git pull --rebase -X theirs origin main
           git push origin main
-          
