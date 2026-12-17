@@ -71,6 +71,7 @@ jobs:
               ("EvolutionX_keybox.xml", "https://git.evolution-x.org/EvoX/keybox/raw/branch/main/keybox.xml"),
               ("EvolutionX_gitea_keybox.xml", "https://gitea.com/Evolution-X/keybox/raw/branch/main/keybox.xml"),
               ("Sul6666_key.xml", "https://raw.githubusercontent.com/Sul6666/msup/main/key.xml"),
+              ("falcon_integrity_fix_keybox.xml", "https://raw.githubusercontent.com/AHMED2111X/falcon_integrity_fix/4f99ec8e76ed3e81cb6ec46a444836320246de2b/keybox.xml"),
               ("zuri1503_keybox.xml", "https://raw.githubusercontent.com/zuri1503/Toolbox-Database/main/keybox.xml"),
               ("lucnguyen06_keybox.xml", "https://raw.githubusercontent.com/lucnguyen06/keybox/main/keybox/keybox.xml"),
               ("AresOS_keybox.xml", "https://raw.githubusercontent.com/AresOS-AOSP/.github/main/profile/keybox.xml"),
