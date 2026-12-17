@@ -1,0 +1,225 @@
+name: Sync Newest Pif-props.json
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync-pif-props:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Compare & sync newest Pif-props.json
+        run: |
+          python3 - << 'EOF'
+          import json
+          import os
+          import re
+          import sys
+          from datetime import datetime, timezone
+
+          import requests
+
+          # Đặt True nếu muốn ưu tiên ngày SECURITY_PATCH mới hơn trước,
+          # bằng nhau mới so sánh thời điểm commit trên GitHub.
+          # Đặt False để luôn lấy file có thời điểm commit mới nhất trên GitHub.
+          PREFER_NEWER_SECURITY_PATCH = False
+
+          TARGET_FILE = os.path.join("Toolbox-data", "Pif-props.json")
+          REQUEST_TIMEOUT = 15
+
+          SOURCES = [
+              {
+                  "name": "hzzmonetvn/Kaorios-Toolbox",
+                  "owner": "hzzmonetvn",
+                  "repo": "Kaorios-Toolbox",
+                  "branch": "main",
+                  "path": "Toolbox-data/Pif-props.json",
+              },
+              {
+                  "name": "zuri1503/Toolbox-Database",
+                  "owner": "zuri1503",
+                  "repo": "Toolbox-Database",
+                  "branch": "main",
+                  "path": "pif-props.json",
+              },
+          ]
+
+          DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+          def parse_iso_utc(ts: str) -> datetime:
+              return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+          def extract_metadata(obj) -> tuple[str, str]:
+              """Tìm ngày SECURITY_PATCH lớn nhất và FINGERPRINT (nếu có) trong JSON."""
+              patches = []
+              fingerprints = []
+
+              def walk(node):
+                  if isinstance(node, dict):
+                      for k, v in node.items():
+                          k_low = str(k).lower()
+                          if isinstance(v, str):
+                              val = v.strip()
+                              if "security_patch" in k_low and DATE_RE.match(val):
+                                  patches.append(val)
+                              elif k_low == "fingerprint" and val:
+                                  fingerprints.append(val)
+                          else:
+                              walk(v)
+                  elif isinstance(node, list):
+                      for item in node:
+                          walk(item)
+
+              walk(obj)
+              latest_patch = max(patches) if patches else "0000-00-00"
+              fp = fingerprints[0] if fingerprints else "N/A"
+              return latest_patch, fp
+
+
+          def fetch_source(session: requests.Session, src: dict, gh_headers: dict) -> dict | None:
+              owner = src["owner"]
+              repo = src["repo"]
+              branch = src["branch"]
+              path = src["path"]
+
+              # 1. Lấy commit mới nhất của đúng file qua GitHub API
+              api_url = f"https://api.github.com/repos/{owner}/{repo}/commits"
+              params = {"path": path, "sha": branch, "per_page": 1}
+
+              commit_dt = datetime.fromtimestamp(0, tz=timezone.utc)
+              ref = branch
+              short_sha = branch
+
+              try:
+                  r_api = session.get(api_url, params=params, headers=gh_headers, timeout=REQUEST_TIMEOUT)
+                  if r_api.status_code == 200:
+                      commits = r_api.json()
+                      if commits:
+                          c0 = commits[0]
+                          ref = c0.get("sha", branch)
+                          short_sha = ref[:7]
+                          raw_date = (
+                              c0.get("commit", {}).get("committer", {}).get("date")
+                              or c0.get("commit", {}).get("author", {}).get("date")
+                          )
+                          if raw_date:
+                              commit_dt = parse_iso_utc(raw_date)
+                  else:
+                      print(f"    [!] GitHub API trả về HTTP {r_api.status_code}, dùng fallback branch '{branch}'")
+              except Exception as err:
+                  print(f"    [!] Lỗi gọi GitHub API: {err}")
+
+              # 2. Tải trực tiếp nội dung file theo commit SHA (bỏ qua cache CDN của raw)
+              raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}"
+              try:
+                  r_raw = session.get(
+                      raw_url,
+                      headers={"Cache-Control": "no-cache"},
+                      timeout=REQUEST_TIMEOUT,
+                  )
+                  r_raw.raise_for_status()
+                  parsed = r_raw.json()
+                  if not parsed or not isinstance(parsed, (dict, list)):
+                      print("    [-] JSON rỗng hoặc sai cấu trúc -> bỏ qua")
+                      return None
+              except Exception as err:
+                  print(f"    [-] Lỗi tải/parse JSON từ {raw_url}: {err}")
+                  return None
+
+              sec_patch, fp = extract_metadata(parsed)
+              print(
+                  f"    [+] Commit: {commit_dt.strftime('%Y-%m-%d %H:%M:%S UTC')} ({short_sha}) | "
+                  f"SECURITY_PATCH: {sec_patch} | FP: {fp}"
+              )
+
+              return {
+                  "name": src["name"],
+                  "sha": short_sha,
+                  "commit_dt": commit_dt,
+                  "sec_patch": sec_patch,
+                  "data": parsed,
+              }
+
+
+          def main():
+              session = requests.Session()
+              session.headers.update({"User-Agent": "Pif-Props-Sync/1.0"})
+
+              gh_headers = {"Accept": "application/vnd.github+json"}
+              gh_token = os.environ.get("GITHUB_TOKEN")
+              if gh_token:
+                  gh_headers["Authorization"] = f"Bearer {gh_token}"
+
+              candidates = []
+              for src in SOURCES:
+                  print(f"[*] Đang kiểm tra nguồn: {src['name']} ({src['path']})")
+                  item = fetch_source(session, src, gh_headers)
+                  if item:
+                      candidates.append(item)
+
+              if not candidates:
+                  print("[!] Không tải được nguồn Pif-props.json hợp lệ nào.")
+                  sys.exit(1)
+
+              if PREFER_NEWER_SECURITY_PATCH:
+                  winner = max(candidates, key=lambda x: (x["sec_patch"], x["commit_dt"]))
+              else:
+                  winner = max(candidates, key=lambda x: (x["commit_dt"], x["sec_patch"]))
+
+              print(
+                  f"\n[✓] Chọn nguồn mới nhất: {winner['name']} "
+                  f"(commit {winner['sha']} - {winner['commit_dt'].strftime('%Y-%m-%d %H:%M:%S UTC')}, "
+                  f"SECURITY_PATCH: {winner['sec_patch']})"
+              )
+
+              os.makedirs(os.path.dirname(TARGET_FILE), exist_ok=True)
+              formatted_json = json.dumps(winner["data"], indent=2, ensure_ascii=False) + "\n"
+
+              with open(TARGET_FILE, "w", encoding="utf-8") as f:
+                  f.write(formatted_json)
+              print(f"[✓] Đã ghi file đích: {TARGET_FILE}")
+
+
+          if __name__ == "__main__":
+              main()
+          EOF
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Commit and push changes
+        run: |
+          git config --local user.name "github-actions[bot]"
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+
+          git add Toolbox-data/Pif-props.json
+
+          if git diff --staged --quiet; then
+            echo "Pif-props.json không có thay đổi mới."
+            exit 0
+          fi
+
+          git commit -m "Auto sync: Cập nhật Pif-props.json từ nguồn mới nhất"
+          git pull --rebase -X theirs origin main
+          git push origin main
+          
