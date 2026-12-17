@@ -28,7 +28,7 @@ jobs:
         run: |
           pip install --upgrade "cryptography>=42.0.0" requests
 
-      - name: Download & verify keyboxes against multi-layer revocation sources
+      - name: Download & verify keyboxes
         run: |
           python3 - << 'EOF'
           import base64
@@ -45,21 +45,31 @@ jobs:
           from cryptography import x509
           from cryptography.hazmat.primitives import hashes, serialization
           from cryptography.hazmat.primitives.asymmetric import ec, rsa
-          from cryptography.x509.oid import ExtensionOID
+          from cryptography.x509.oid import ExtensionOID, NameOID
 
-          # ================== CẤU HÌNH ==================
+          # ================== CẤU HÌNH BỘ LỌC ==================
           # Bắt buộc keybox có đủ cả 2 nhánh ECDSA và RSA
-          REQUIRE_BOTH_EC_RSA = False
+          REQUIRE_BOTH_EC_RSA = True
 
-          # Đặt True nếu muốn loại bỏ luôn các keybox RKP / Droid CA ngắn hạn
-          # (dạng Key Attestation CA1 -> Droid CA2 -> Droid CA3 -> StrongBox)
-          REJECT_RKP_CHAINS = False
+          # Chặn chuỗi RKP ngắn hạn (Droid CA / StrongBox / OID 1.3.6.1.4.1.11129.2.1.30)
+          # vì Google JSON CRL không phản ánh đủ trạng thái thu hồi của nhánh này
+          REJECT_RKP_CHAINS = True
 
-          # Đặt True nếu muốn loại keybox khi không tải được X.509 CRL nhúng trong cert
+          # Chặn leaf cert đã chứa sẵn extension Attestation (OID 1.3.6.1.4.1.11129.2.1.17)
+          # hoặc mang CN=Android Keystore Key với serial ngắn
+          REJECT_ATTESTED_LEAF = True
+
+          # Thời hạn hiệu lực tối thiểu (ngày) của mỗi chứng chỉ trong chuỗi
+          MIN_CERT_LIFETIME_DAYS = 30
+
+          # Loại keybox nếu không tải được X.509 CRL (CDP) nhúng trong chứng chỉ
           STRICT_CDP_CHECK = True
 
-          # File danh sách thu hồi bổ sung trong repo (mỗi dòng 1 serial hex hoặc hash TAKR/64)
+          # File blacklist thủ công trong repo (mỗi dòng 1 serial hex hoặc hash TAKR/64)
           LOCAL_REVOKED_CATALOG = os.path.join("Toolbox-data", "revoked_catalog.txt")
+
+          OID_KEY_ATTESTATION = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
+          OID_RKP_PROVISIONING = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.30")
 
           CRL_URL = "https://android.googleapis.com/attestation/status"
           REQUEST_TIMEOUT = 15
@@ -138,11 +148,23 @@ jobs:
 
 
           def strip_xml_junk(root: ET.Element):
-              """Xóa sạch chuỗi rác xen giữa các thẻ (như .tail hoặc .text ở thẻ cha)."""
               for elem in root.iter():
                   elem.tail = None
                   if len(elem) > 0:
                       elem.text = None
+
+
+          def has_extension(cert: x509.Certificate, oid: x509.ObjectIdentifier) -> bool:
+              try:
+                  cert.extensions.get_extension_for_oid(oid)
+                  return True
+              except x509.ExtensionNotFound:
+                  return False
+
+
+          def get_common_name(cert: x509.Certificate) -> str:
+              attrs = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+              return attrs[0].value if attrs else ""
 
 
           def fetch_google_crl(session: requests.Session) -> dict[str, dict]:
@@ -166,7 +188,6 @@ jobs:
 
 
           def _ingest_catalog_tokens(obj, exact_ids: set[str], takr64_ids: set[str]):
-              """Trích xuất token hex (serial / SHA-256 / TAKR-64) từ JSON hoặc text."""
               def add_token(tok: str):
                   clean = tok.strip().lower().removeprefix("0x").replace(":", "")
                   if not HEX_TOKEN_RE.match(clean):
@@ -194,15 +215,9 @@ jobs:
 
 
           def load_external_catalogs(session: requests.Session) -> tuple[set[str], set[str]]:
-              """
-              Nạp thêm danh mục thu hồi ngoài (Specter Catalog / TAKR/64 hoặc blacklist cục bộ).
-              Hỗ trợ biến môi trường SPECTER_CATALOG_URLS (phân tách bằng dấu phẩy hoặc xuống dòng)
-              và file Toolbox-data/revoked_catalog.txt.
-              """
               exact_ids: set[str] = set()
               takr64_ids: set[str] = set()
 
-              # 1. File cục bộ nếu có
               if os.path.exists(LOCAL_REVOKED_CATALOG):
                   try:
                       with open(LOCAL_REVOKED_CATALOG, "r", encoding="utf-8") as f:
@@ -211,7 +226,6 @@ jobs:
                   except Exception as err:
                       print(f"[!] Lỗi đọc {LOCAL_REVOKED_CATALOG}: {err}")
 
-              # 2. Các URL catalog ngoài (nếu người dùng khai báo trong Secrets / Variables)
               raw_urls = os.environ.get("SPECTER_CATALOG_URLS", "")
               urls = [u.strip() for u in re.split(r"[\s,]+", raw_urls) if u.strip()]
               for url in urls:
@@ -230,11 +244,6 @@ jobs:
                   except Exception as err:
                       print(f"[!] Không thể tải catalog ngoài ({url}): {err}")
 
-              if exact_ids or takr64_ids:
-                  print(
-                      f"[+] Catalog mở rộng: {len(exact_ids)} ID đầy đủ, "
-                      f"{len(takr64_ids)} mã TAKR/64."
-                  )
               return exact_ids, takr64_ids
 
 
@@ -279,7 +288,6 @@ jobs:
 
 
           def get_cert_identifiers(cert: x509.Certificate) -> tuple[set[str], set[str]]:
-              """Trả về (tập ID đầy đủ, tập mã rút gọn 64-bit) của 1 chứng chỉ để đối chiếu TAKR/64."""
               serial_hex = normalize_serial(cert.serial_number)
               serial_raw = format(cert.serial_number, "x").lower()
               cert_sha256 = cert.fingerprint(hashes.SHA256()).hex().lower()
@@ -364,7 +372,7 @@ jobs:
 
                   priv_elem.text = f"\n{priv_pem}\n"
 
-                  # 2. Nạp toàn bộ CertificateChain
+                  # 2. Nạp CertificateChain
                   chain_elem = key_elem.find("CertificateChain")
                   if chain_elem is None:
                       return False, f"Thiếu <CertificateChain> cho {algo}", None, None
@@ -377,11 +385,11 @@ jobs:
                   for idx, cert_elem in enumerate(cert_elems):
                       cert_pem = normalize_pem(cert_elem.text or "")
                       if not cert_pem:
-                          return False, f"PEM chứng chỉ #{idx} ({algo}) không hợp lệ", None, None
+                          return False, f"PEM chứng chỉ ({idx}) ({algo}) không hợp lệ", None, None
                       try:
                           cert = x509.load_pem_x509_certificate(cert_pem.encode("utf-8"))
                       except Exception as err:
-                          return False, f"Lỗi parse chứng chỉ #{idx} ({algo}): {err}", None, None
+                          return False, f"Lỗi parse chứng chỉ ({idx}) ({algo}): {err}", None, None
 
                       cert_elem.text = f"\n{cert_pem}\n"
                       certs.append(cert)
@@ -390,7 +398,7 @@ jobs:
                   if num_elem is not None:
                       num_elem.text = str(len(certs))
 
-                  # 3. So khớp PrivateKey với Public Key của Leaf Certificate
+                  # 3. Đối chiếu PrivateKey với Leaf Certificate
                   priv_pub_der = priv_key.public_key().public_bytes(
                       encoding=serialization.Encoding.DER,
                       format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -400,48 +408,65 @@ jobs:
                       format=serialization.PublicFormat.SubjectPublicKeyInfo,
                   )
                   if priv_pub_der != leaf_pub_der:
-                      return False, f"PrivateKey ({algo}) không khớp với Leaf Certificate", None, None
+                      return False, f"PrivateKey ({algo}) không khớp Leaf Certificate", None, None
 
-                  # 4. Kiểm tra KeyUsage của Leaf (phải có quyền ký chứng chỉ keyCertSign)
-                  try:
-                      leaf_ku = certs[0].extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
-                      if not leaf_ku.key_cert_sign:
-                          return False, f"Leaf cert ({algo}) không có quyền keyCertSign", None, None
-                  except x509.ExtensionNotFound:
-                      pass
+                  # 4. Chặn Leaf cert bất thường (đã qua attestation / CN=Android Keystore Key)
+                  if REJECT_ATTESTED_LEAF:
+                      leaf_cn = get_common_name(certs[0]).lower()
+                      if has_extension(certs[0], OID_KEY_ATTESTATION):
+                          return (
+                              False,
+                              f"Loại: Leaf cert ({algo}) chứa sẵn extension Key Attestation (OID .2.1.17)",
+                              None,
+                              None,
+                          )
+                      if leaf_cn == "android keystore key":
+                          return (
+                              False,
+                              f"Loại: Leaf cert ({algo}) có CN='Android Keystore Key' (không phải batch key chuẩn)",
+                              None,
+                              None,
+                          )
 
-                  # 5. Kiểm tra từng chứng chỉ trong chuỗi (0 = Leaf, 1 = Intermediate/StrongBox, ...)
+                  # 5. Kiểm tra từng chứng chỉ trong chuỗi
                   for idx, cert in enumerate(certs):
                       serial_hex = normalize_serial(cert.serial_number)
                       dn_text = (
                           f"{cert.subject.rfc4514_string()} {cert.issuer.rfc4514_string()}"
                       ).lower()
 
-                      # Chặn chứng chỉ giả / AOSP Software Attestation
                       if "software attestation" in dn_text or "fake" in dn_text:
                           return False, f"Phát hiện chứng chỉ phần mềm/giả mạo ở cert ({idx})", None, None
 
-                      # Tùy chọn chặn nhánh RKP / Droid CA ngắn hạn
-                      if REJECT_RKP_CHAINS and ("droid ca" in dn_text or "o=strongbox" in dn_text):
-                          return False, f"Loại nhánh RKP/Droid CA theo cấu hình ở cert ({idx})", None, None
+                      if REJECT_RKP_CHAINS:
+                          if (
+                              has_extension(cert, OID_RKP_PROVISIONING)
+                              or "droid ca" in dn_text
+                              or "o=strongbox" in dn_text
+                              or "key attestation ca1" in dn_text
+                          ):
+                              return (
+                                  False,
+                                  f"Loại chuỗi RKP/StrongBox không kiểm chứng được qua Google JSON CRL ở cert ({idx})",
+                                  None,
+                                  None,
+                              )
 
-                      # Kiểm tra thời hạn hiệu lực
+                      # Kiểm tra thời hạn & vòng đời tối thiểu
                       if now < cert.not_valid_before_utc:
-                          return (
-                              False,
-                              f"{algo} cert ({idx}) chưa có hiệu lực ({cert.not_valid_before_utc.date()})",
-                              None,
-                              None,
-                          )
+                          return False, f"{algo} cert ({idx}) chưa có hiệu lực", None, None
                       if now > cert.not_valid_after_utc:
+                          return False, f"{algo} cert ({idx}) đã hết hạn", None, None
+
+                      lifetime_days = (cert.not_valid_after_utc - cert.not_valid_before_utc).days
+                      if lifetime_days < MIN_CERT_LIFETIME_DAYS:
                           return (
                               False,
-                              f"{algo} cert ({idx}) đã hết hạn ({cert.not_valid_after_utc.date()})",
+                              f"Loại: {algo} cert ({idx}) có vòng đời quá ngắn ({lifetime_days} ngày < {MIN_CERT_LIFETIME_DAYS})",
                               None,
                               None,
                           )
 
-                      # Chứng chỉ trung gian & gốc phải có BasicConstraints CA=True
                       if idx > 0:
                           try:
                               bc = cert.extensions.get_extension_for_oid(
@@ -452,7 +477,7 @@ jobs:
                           except x509.ExtensionNotFound:
                               return False, f"{algo} cert ({idx}) thiếu BasicConstraints", None, None
 
-                      # LỚP 1: Đối chiếu Google Attestation Status JSON
+                      # LỚP 1: Google Attestation Status JSON
                       if serial_hex in revoked_entries:
                           entry = revoked_entries[serial_hex]
                           status = entry.get("status", "REVOKED")
@@ -465,17 +490,15 @@ jobs:
                               None,
                           )
 
-                      # LỚP 2: Đối chiếu X.509 CRL Distribution Points nhúng trong chứng chỉ
+                      # LỚP 2: X.509 CRL Distribution Points (CDP)
                       for cdp_url in extract_cdp_urls(cert):
                           try:
                               crl = fetch_x509_crl(session, cdp_url, x509_crl_cache)
                               if crl is not None:
-                                  rev = crl.get_revoked_certificate_by_serial_number(cert.serial_number)
-                                  if rev is not None:
+                                  if crl.get_revoked_certificate_by_serial_number(cert.serial_number) is not None:
                                       return (
                                           False,
-                                          f"BỊ THU HỒI [X.509 CRL] ở {algo} cert ({idx}) "
-                                          f"(Serial: {serial_hex} | CRL: {cdp_url})",
+                                          f"BỊ THU HỒI [X.509 CRL] ở {algo} cert ({idx}) (Serial: {serial_hex})",
                                           None,
                                           None,
                                       )
@@ -487,23 +510,20 @@ jobs:
                                       None,
                                       None,
                                   )
-                              print(f"    [!] Cảnh báo không tải được CRL {cdp_url}: {err}")
 
-                      # LỚP 3: Đối chiếu Catalog mở rộng (Specter Catalog / TAKR/64 / Blacklist)
+                      # LỚP 3: Catalog ngoài (Specter Catalog / TAKR/64 / Blacklist nội bộ)
                       if ext_exact_ids or ext_takr64_ids:
                           full_ids, ids_64 = get_cert_identifiers(cert)
-                          hit_full = full_ids & ext_exact_ids
-                          hit_64 = ids_64 & ext_takr64_ids
-                          if hit_full or hit_64:
-                              matched = next(iter(hit_full or hit_64))
+                          hit = (full_ids & ext_exact_ids) or (ids_64 & ext_takr64_ids)
+                          if hit:
                               return (
                                   False,
-                                  f"BỊ THU HỒI [Catalog/TAKR] ở {algo} cert ({idx}) (Match: {matched})",
+                                  f"BỊ THU HỒI [Catalog/TAKR] ở {algo} cert ({idx}) (Match: {next(iter(hit))})",
                                   None,
                                   None,
                               )
 
-                  # 6. Xác thực chữ ký mật mã xuyên suốt chuỗi (Leaf -> Intermediate -> Root)
+                  # 6. Xác thực chữ ký xuyên suốt chuỗi chứng chỉ
                   for idx in range(len(certs) - 1):
                       try:
                           certs[idx].verify_directly_issued_by(certs[idx + 1])
@@ -519,18 +539,19 @@ jobs:
                       try:
                           certs[-1].verify_directly_issued_by(certs[-1])
                       except Exception as err:
-                          return False, f"Root cert ({algo}) có chữ ký tự ký không hợp lệ: {err}", None, None
+                          return False, f"Root cert ({algo}) chữ ký tự ký không hợp lệ: {err}", None, None
 
                   found_algos.add(algo)
-                  # Hiển thị cả serial cert(0) và cert(1) nếu cert(0) có serial ngắn (dạng RKP)
-                  id_label = normalize_serial(certs[0].serial_number)
-                  if len(id_label) < 6 and len(certs) > 1:
-                      id_label = f"{id_label}/sub:{normalize_serial(certs[1].serial_number)}"
-                  leaf_summary.append(f"{algo}:{id_label}")
+                  leaf_summary.append(f"{algo}:{normalize_serial(certs[0].serial_number)}")
                   leaf_fingerprints.append(certs[0].fingerprint(hashes.SHA256()).hex())
 
               if REQUIRE_BOTH_EC_RSA and not {"ecdsa", "rsa"}.issubset(found_algos):
-                  return False, f"Thiếu thuật toán bắt buộc (chỉ có: {', '.join(sorted(found_algos))})", None, None
+                  return (
+                      False,
+                      f"Thiếu nhánh khóa bắt buộc (cần cả ECDSA & RSA, chỉ có: {', '.join(sorted(found_algos))})",
+                      None,
+                      None,
+                  )
 
               strip_xml_junk(root)
               ET.indent(root, space="  ")
@@ -542,7 +563,7 @@ jobs:
 
           def main():
               session = requests.Session()
-              session.headers.update({"User-Agent": "Keybox-CRL-Checker/3.0"})
+              session.headers.update({"User-Agent": "Keybox-CRL-Checker/3.1"})
 
               try:
                   revoked_entries = fetch_google_crl(session)
@@ -669,6 +690,6 @@ jobs:
             exit 0
           fi
 
-          git commit -m "Auto sync: Kiểm tra Google JSON CRL, X.509 CDP và Catalog/TAKR"
+          git commit -m "Auto sync: Lọc chặt keybox nhà máy, chặn RKP ngắn hạn và kiểm tra CRL"
           git pull --rebase -X theirs origin main
           git push origin main
