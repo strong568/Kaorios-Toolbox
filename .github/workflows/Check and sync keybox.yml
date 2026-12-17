@@ -47,29 +47,22 @@ jobs:
           from cryptography.hazmat.primitives.asymmetric import ec, rsa
           from cryptography.x509.oid import ExtensionOID, NameOID
 
-          # ================== CẤU HÌNH BỘ LỌC ==================
-          # Bắt buộc keybox có đủ cả 2 nhánh ECDSA và RSA
-          REQUIRE_BOTH_EC_RSA = True
+          # ================== CẤU HÌNH ==================
+          # False để giữ lại các keybox RKP sống chỉ có 1 nhánh ECDSA (như #360)
+          REQUIRE_BOTH_EC_RSA = False
 
-          # Chặn chuỗi RKP ngắn hạn (Droid CA / StrongBox / OID 1.3.6.1.4.1.11129.2.1.30)
-          # vì Google JSON CRL không phản ánh đủ trạng thái thu hồi của nhánh này
-          REJECT_RKP_CHAINS = True
-
-          # Chặn leaf cert đã chứa sẵn extension Attestation (OID 1.3.6.1.4.1.11129.2.1.17)
-          # hoặc mang CN=Android Keystore Key với serial ngắn
+          # Chặn keybox bị bọc thừa cert lá đã attestation (OID .2.1.17 / CN=Android Keystore Key)
+          # nhưng vẫn giữ nguyên Batch CA chuẩn (CA=True, keyCertSign) như #360
           REJECT_ATTESTED_LEAF = True
 
-          # Thời hạn hiệu lực tối thiểu (ngày) của mỗi chứng chỉ trong chuỗi
-          MIN_CERT_LIFETIME_DAYS = 30
+          # False để không loại nhầm keybox sống khi link PrivateCA CDP tạm lỗi mạng;
+          # nếu tải được CRL và thấy serial thì vẫn loại ngay lập tức.
+          STRICT_CDP_CHECK = False
 
-          # Loại keybox nếu không tải được X.509 CRL (CDP) nhúng trong chứng chỉ
-          STRICT_CDP_CHECK = True
-
-          # File blacklist thủ công trong repo (mỗi dòng 1 serial hex hoặc hash TAKR/64)
+          # File blacklist thủ công bổ sung trong repo (serial hex hoặc hash TAKR/64)
           LOCAL_REVOKED_CATALOG = os.path.join("Toolbox-data", "revoked_catalog.txt")
 
           OID_KEY_ATTESTATION = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.17")
-          OID_RKP_PROVISIONING = x509.ObjectIdentifier("1.3.6.1.4.1.11129.2.1.30")
 
           CRL_URL = "https://android.googleapis.com/attestation/status"
           REQUEST_TIMEOUT = 15
@@ -349,7 +342,7 @@ jobs:
               for key_elem in key_elems:
                   algo = (key_elem.attrib.get("algorithm") or "unknown").strip().lower()
 
-                  # 1. Nạp và kiểm tra PrivateKey
+                  # 1. Kiểm tra PrivateKey
                   priv_elem = key_elem.find("PrivateKey")
                   if priv_elem is None or not priv_elem.text:
                       return False, f"Thiếu <PrivateKey> cho thuật toán {algo}", None, None
@@ -372,7 +365,7 @@ jobs:
 
                   priv_elem.text = f"\n{priv_pem}\n"
 
-                  # 2. Nạp CertificateChain
+                  # 2. Kiểm tra CertificateChain
                   chain_elem = key_elem.find("CertificateChain")
                   if chain_elem is None:
                       return False, f"Thiếu <CertificateChain> cho {algo}", None, None
@@ -398,7 +391,7 @@ jobs:
                   if num_elem is not None:
                       num_elem.text = str(len(certs))
 
-                  # 3. Đối chiếu PrivateKey với Leaf Certificate
+                  # 3. Đối chiếu PrivateKey với Public Key của Cert (0)
                   priv_pub_der = priv_key.public_key().public_bytes(
                       encoding=serialization.Encoding.DER,
                       format=serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -408,25 +401,40 @@ jobs:
                       format=serialization.PublicFormat.SubjectPublicKeyInfo,
                   )
                   if priv_pub_der != leaf_pub_der:
-                      return False, f"PrivateKey ({algo}) không khớp Leaf Certificate", None, None
+                      return False, f"PrivateKey ({algo}) không khớp với Cert (0)", None, None
 
-                  # 4. Chặn Leaf cert bất thường (đã qua attestation / CN=Android Keystore Key)
+                  # 4. Kiểm tra Cert (0) phải là Batch Key dùng để ký (không phải leaf đã attestation)
                   if REJECT_ATTESTED_LEAF:
-                      leaf_cn = get_common_name(certs[0]).lower()
                       if has_extension(certs[0], OID_KEY_ATTESTATION):
                           return (
                               False,
-                              f"Loại: Leaf cert ({algo}) chứa sẵn extension Key Attestation (OID .2.1.17)",
+                              f"Cert (0) ({algo}) chứa sẵn OID Key Attestation (.2.1.17), không phải Batch CA",
                               None,
                               None,
                           )
-                      if leaf_cn == "android keystore key":
+                      if get_common_name(certs[0]).lower() == "android keystore key":
                           return (
                               False,
-                              f"Loại: Leaf cert ({algo}) có CN='Android Keystore Key' (không phải batch key chuẩn)",
+                              f"Cert (0) ({algo}) mang CN='Android Keystore Key' (chứng chỉ lá không hợp lệ)",
                               None,
                               None,
                           )
+
+                  try:
+                      bc0 = certs[0].extensions.get_extension_for_oid(
+                          ExtensionOID.BASIC_CONSTRAINTS
+                      ).value
+                      if not bc0.ca:
+                          return False, f"Cert (0) ({algo}) có BasicConstraints CA=False", None, None
+                  except x509.ExtensionNotFound:
+                      pass
+
+                  try:
+                      ku0 = certs[0].extensions.get_extension_for_oid(ExtensionOID.KEY_USAGE).value
+                      if not ku0.key_cert_sign:
+                          return False, f"Cert (0) ({algo}) không có quyền keyCertSign", None, None
+                  except x509.ExtensionNotFound:
+                      pass
 
                   # 5. Kiểm tra từng chứng chỉ trong chuỗi
                   for idx, cert in enumerate(certs):
@@ -438,31 +446,17 @@ jobs:
                       if "software attestation" in dn_text or "fake" in dn_text:
                           return False, f"Phát hiện chứng chỉ phần mềm/giả mạo ở cert ({idx})", None, None
 
-                      if REJECT_RKP_CHAINS:
-                          if (
-                              has_extension(cert, OID_RKP_PROVISIONING)
-                              or "droid ca" in dn_text
-                              or "o=strongbox" in dn_text
-                              or "key attestation ca1" in dn_text
-                          ):
-                              return (
-                                  False,
-                                  f"Loại chuỗi RKP/StrongBox không kiểm chứng được qua Google JSON CRL ở cert ({idx})",
-                                  None,
-                                  None,
-                              )
-
-                      # Kiểm tra thời hạn & vòng đời tối thiểu
                       if now < cert.not_valid_before_utc:
-                          return False, f"{algo} cert ({idx}) chưa có hiệu lực", None, None
-                      if now > cert.not_valid_after_utc:
-                          return False, f"{algo} cert ({idx}) đã hết hạn", None, None
-
-                      lifetime_days = (cert.not_valid_after_utc - cert.not_valid_before_utc).days
-                      if lifetime_days < MIN_CERT_LIFETIME_DAYS:
                           return (
                               False,
-                              f"Loại: {algo} cert ({idx}) có vòng đời quá ngắn ({lifetime_days} ngày < {MIN_CERT_LIFETIME_DAYS})",
+                              f"{algo} cert ({idx}) chưa có hiệu lực ({cert.not_valid_before_utc.date()})",
+                              None,
+                              None,
+                          )
+                      if now > cert.not_valid_after_utc:
+                          return (
+                              False,
+                              f"{algo} cert ({idx}) đã hết hạn ({cert.not_valid_after_utc.date()})",
                               None,
                               None,
                           )
@@ -506,10 +500,11 @@ jobs:
                               if STRICT_CDP_CHECK:
                                   return (
                                       False,
-                                      f"Không kiểm tra được X.509 CRL ({cdp_url}) cho cert ({idx}): {err}",
+                                      f"Không tải được X.509 CRL ({cdp_url}) cho cert ({idx}): {err}",
                                       None,
                                       None,
                                   )
+                              print(f"    [!] Cảnh báo bỏ qua CDP lỗi ({cdp_url}): {err}")
 
                       # LỚP 3: Catalog ngoài (Specter Catalog / TAKR/64 / Blacklist nội bộ)
                       if ext_exact_ids or ext_takr64_ids:
@@ -542,13 +537,16 @@ jobs:
                           return False, f"Root cert ({algo}) chữ ký tự ký không hợp lệ: {err}", None, None
 
                   found_algos.add(algo)
-                  leaf_summary.append(f"{algo}:{normalize_serial(certs[0].serial_number)}")
+                  exp_date = certs[0].not_valid_after_utc.strftime("%Y-%m-%d")
+                  leaf_summary.append(
+                      f"{algo}:{normalize_serial(certs[0].serial_number)} (exp:{exp_date})"
+                  )
                   leaf_fingerprints.append(certs[0].fingerprint(hashes.SHA256()).hex())
 
               if REQUIRE_BOTH_EC_RSA and not {"ecdsa", "rsa"}.issubset(found_algos):
                   return (
                       False,
-                      f"Thiếu nhánh khóa bắt buộc (cần cả ECDSA & RSA, chỉ có: {', '.join(sorted(found_algos))})",
+                      f"Thiếu nhánh khóa bắt buộc (chỉ có: {', '.join(sorted(found_algos))})",
                       None,
                       None,
                   )
@@ -563,7 +561,7 @@ jobs:
 
           def main():
               session = requests.Session()
-              session.headers.update({"User-Agent": "Keybox-CRL-Checker/3.1"})
+              session.headers.update({"User-Agent": "Keybox-CRL-Checker/3.2"})
 
               try:
                   revoked_entries = fetch_google_crl(session)
@@ -690,6 +688,6 @@ jobs:
             exit 0
           fi
 
-          git commit -m "Auto sync: Lọc chặt keybox nhà máy, chặn RKP ngắn hạn và kiểm tra CRL"
+          git commit -m "Auto sync: Giữ RKP Batch CA hợp lệ, chặn leaf đã attestation và kiểm tra CRL đa tầng"
           git pull --rebase -X theirs origin main
           git push origin main
