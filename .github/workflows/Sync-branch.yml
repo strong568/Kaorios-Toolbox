@@ -1,0 +1,75 @@
+name: Sync Upstream Branch
+
+on:
+  schedule:
+    - cron: '0 */6 * * *' # Chạy tự động theo cấu hình mặc định mỗi 6 tiếng
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: 'Link repo nguồn (hỗ trợ link gốc, user/repo hoặc link có /tree/nhánh)'
+        required: false
+        default: 'https://github.com/hzzmonetvn/Kaorios-Toolbox'
+        type: string
+      source_branch:
+        description: 'Tên nhánh nguồn (tự nhận nếu đã dán link /tree/...)'
+        required: false
+        default: 'fix/manual-patch-guide'
+        type: string
+      target_branch:
+        description: 'Tên nhánh đích (để trống = trùng tên nhánh nguồn)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      RAW_REPO: ${{ inputs.source_repo || 'https://github.com/hzzmonetvn/Kaorios-Toolbox' }}
+      RAW_SRC_BRANCH: ${{ inputs.source_branch || 'fix/manual-patch-guide' }}
+      RAW_TGT_BRANCH: ${{ inputs.target_branch || '' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.PAT_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Fetch and sync branch
+        run: |
+          RAW_REPO="$(printf '%s' "${RAW_REPO}" | tr -d '[:space:]')"
+          SRC_BRANCH="$(printf '%s' "${RAW_SRC_BRANCH}" | tr -d '[:space:]')"
+          TGT_BRANCH="$(printf '%s' "${RAW_TGT_BRANCH}" | tr -d '[:space:]')"
+
+          RAW_REPO="${RAW_REPO%/}"
+
+          if [[ "${RAW_REPO}" =~ ^(https?://github\.com/[^/]+/[^/]+)/tree/(.+)$ ]]; then
+            UPSTREAM_REPO="${BASH_REMATCH[1]}.git"
+            SRC_BRANCH="${BASH_REMATCH[2]}"
+          elif [[ "${RAW_REPO}" =~ ^[^/]+/[^/]+$ ]]; then
+            UPSTREAM_REPO="https://github.com/${RAW_REPO}.git"
+          else
+            UPSTREAM_REPO="${RAW_REPO%.git}.git"
+          fi
+
+          if [ -z "${TGT_BRANCH}" ]; then
+            TGT_BRANCH="${SRC_BRANCH}"
+          fi
+
+          echo "Nguồn : ${UPSTREAM_REPO} (nhánh: ${SRC_BRANCH})"
+          echo "Đích  : origin (nhánh: ${TGT_BRANCH})"
+
+          git fetch --no-tags "${UPSTREAM_REPO}" "${SRC_BRANCH}"
+
+          if git ls-remote --exit-code --heads origin "refs/heads/${TGT_BRANCH}" >/dev/null 2>&1; then
+            echo "Nhánh đích '${TGT_BRANCH}' đã tồn tại -> cập nhật mới nhất."
+          else
+            echo "Nhánh đích '${TGT_BRANCH}' chưa có -> tự động tạo mới."
+          fi
+
+          git push origin "FETCH_HEAD:refs/heads/${TGT_BRANCH}" --force
+          
